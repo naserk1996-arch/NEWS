@@ -1,0 +1,445 @@
+{
+  "name": "Urban Design Daily Automated Content",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 0 * * *"
+            }
+          ]
+        }
+      },
+      "name": "Daily Cron Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://news.google.com/rss/search?q=urban+design+architecture+smart+city+masterplan"
+      },
+      "name": "Fetch Google News RSS",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1,
+      "position": [
+        200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst trustedDomains = [\n  'archdaily.com', 'dezeen.com', 'designboom.com', 'worldarchitecture.org',\n  'smartcitiesdive.com', 'unhabitat.org', 'uli.org', 'c40.org', 'landscapearchitecturemagazine.org'\n];\nlet filteredItems = [];\n\nfor (const item of $input.all()) {\n  const url = item.json.link || item.json.url;\n  if (!url) continue;\n  \n  const isTrusted = trustedDomains.some(domain => url.includes(domain));\n  if (isTrusted) {\n    let imageUrl = '';\n    if (item.json.enclosure && item.json.enclosure.url) {\n       imageUrl = item.json.enclosure.url;\n    } else if (item.json['media:content'] && item.json['media:content'].$.url) {\n       imageUrl = item.json['media:content'].$.url;\n    } else {\n       const imgMatch = (item.json.content || '').match(/<img[^>]+src=\"([^\">]+)\"/);\n       if (imgMatch) imageUrl = imgMatch[1];\n    }\n    filteredItems.push({\n      json: {\n        title: item.json.title,\n        url: url,\n        pubDate: item.json.pubDate || item.json.isoDate,\n        author: item.json.creator || 'Unknown',\n        content: item.json.content || item.json.contentSnippet || item.json.description,\n        image: imageUrl\n      }\n    });\n  }\n}\nreturn filteredItems;\n"
+      },
+      "name": "Filter Sources & Clean Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        400,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-pro:generateContent?key=' + $env.GEMINI_API_KEY }}",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "contents",
+              "value": "={{ [{\n  \"parts\": [{\n    \"text\": \"Analyze the following article text and write a 1200-1800 word SEO-optimized article about the urban design/architecture project. Target architects, urban designers, planners, and GIS professionals. Be factual, avoid hallucinations, preserve technical accuracy, and use professional English. \\n\\nArticle Source Info:\\nTitle: \" + $json.title + \"\\nURL: \" + $json.url + \"\\nContent: \" + $json.content + \"\\n\\nYou MUST return your response ONLY as a valid JSON object matching the following schema exactly (no markdown formatting, no code blocks, just raw JSON):\\n\\n{\\n\\\"title\\\":\\\"\\\",\\n\\\"slug\\\":\\\"\\\",\\n\\\"meta_title\\\":\\\"\\\",\\n\\\"meta_description\\\":\\\"\\\",\\n\\\"seo_keywords\\\":[],\\n\\\"category\\\":\\\"\\\",\\n\\\"country\\\":\\\"\\\",\\n\\\"city\\\":\\\"\\\",\\n\\\"summary\\\":\\\"\\\",\\n\\\"urban_design_analysis\\\":\\\"\\\",\\n\\\"design_principles\\\":[],\\n\\\"sustainability_analysis\\\":\\\"\\\",\\n\\\"lessons_learned\\\":[],\\n\\\"future_impacts\\\":\\\"\\\",\\n\\\"social_caption\\\":\\\"\\\",\\n\\\"image_prompt\\\":\\\"\\\",\\n\\\"faq\\\":[]\\n}\"\n  }]\n}] }}"
+            }
+          ]
+        },
+        "options": {
+          "retryOnFail": true,
+          "maxTries": 3,
+          "timeout": 60000
+        }
+      },
+      "name": "Gemini API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [
+        600,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "\ntry {\n  const geminiText = $json.candidates[0].content.parts[0].text;\n  const jsonStr = geminiText.replace(/\\`\\`\\`json\\n/g, '').replace(/\\`\\`\\`/g, '').trim();\n  const articleData = JSON.parse(jsonStr);\n  return { original: $('Gemini API').item.json, article: articleData };\n} catch (error) {\n  throw new Error('Failed to parse Gemini JSON: ' + error.message);\n}\n"
+      },
+      "name": "Parse Gemini JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        800,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ !!$json.original.image }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "name": "Has Image?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        1000,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.original.image }}",
+        "responseFormat": "file",
+        "options": {}
+      },
+      "name": "Download Image",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [
+        1200,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.WORDPRESS_URL + '/wp-json/wp/v2/media' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Basic ' + ($env.WORDPRESS_USERNAME + ':' + $env.WORDPRESS_APP_PASSWORD).toBase64() }}"
+            },
+            {
+              "name": "Content-Disposition",
+              "value": "={{ 'attachment; filename=\"featured_image.jpg\"' }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "data",
+        "options": {}
+      },
+      "name": "Upload Media to WP",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [
+        1400,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return { original: $('Has Image?').item.json.original, article: $('Has Image?').item.json.article, featured_media: $json.id };"
+      },
+      "name": "Merge Media ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        1600,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return { original: $('Has Image?').item.json.original, article: $('Has Image?').item.json.article, featured_media: 0 };"
+      },
+      "name": "Set No Media",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        1200,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.WORDPRESS_URL + '/wp-json/wp/v2/posts' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Basic ' + ($env.WORDPRESS_USERNAME + ':' + $env.WORDPRESS_APP_PASSWORD).toBase64() }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "title",
+              "value": "={{ $json.article.title }}"
+            },
+            {
+              "name": "slug",
+              "value": "={{ $json.article.slug }}"
+            },
+            {
+              "name": "content",
+              "value": "={{ '<h2>Summary</h2><p>' + $json.article.summary + '</p><h2>Urban Design Analysis</h2><p>' + $json.article.urban_design_analysis + '</p><h2>Design Principles</h2><ul>' + $json.article.design_principles.map(p => '<li>' + p + '</li>').join('') + '</ul><h2>Sustainability Analysis</h2><p>' + $json.article.sustainability_analysis + '</p><h2>Lessons Learned</h2><ul>' + $json.article.lessons_learned.map(l => '<li>' + l + '</li>').join('') + '</ul><h2>Future Impacts</h2><p>' + $json.article.future_impacts + '</p><hr/><p><strong>Category:</strong> ' + $json.article.category + '<br/><strong>Tags:</strong> ' + $json.article.seo_keywords.join(', ') + '</p>' }}"
+            },
+            {
+              "name": "excerpt",
+              "value": "={{ $json.article.meta_description }}"
+            },
+            {
+              "name": "status",
+              "value": "draft"
+            },
+            {
+              "name": "featured_media",
+              "value": "={{ $json.featured_media }}"
+            },
+            {
+              "name": "meta",
+              "value": "={{ { meta_title: $json.article.meta_title, meta_description: $json.article.meta_description, seo_keywords: $json.article.seo_keywords.join(', '), category: $json.article.category } }}"
+            }
+          ]
+        },
+        "options": {
+          "retryOnFail": true,
+          "maxTries": 2
+        }
+      },
+      "name": "Publish to WordPress (Draft)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [
+        1800,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "console.log('Execution completed:', new Date().toISOString());\nconsole.log('Processed Article Title:', $json.title);\nreturn { success: true, timestamp: new Date().toISOString(), wpId: $json.id };"
+      },
+      "name": "Log Success",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        2000,
+        300
+      ]
+    },
+    {
+      "parameters": {},
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        600,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "console.error('Workflow Error at node:', $json.execution.error.node.name);\nconsole.error('Error Details:', $json.execution.error.message);\nreturn { error: $json.execution.error, time: new Date().toISOString() };"
+      },
+      "name": "Log Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        800,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "compare": "value",
+        "valueToCompare": "={{ $json.url }}",
+        "options": {}
+      },
+      "name": "Remove Duplicates",
+      "type": "n8n-nodes-base.removeDuplicates",
+      "typeVersion": 1,
+      "position": [
+        500,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Daily Cron Trigger": {
+      "main": [
+        [
+          {
+            "node": "Fetch Google News RSS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Google News RSS": {
+      "main": [
+        [
+          {
+            "node": "Filter Sources & Clean Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Sources & Clean Data": {
+      "main": [
+        [
+          {
+            "node": "Remove Duplicates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini API": {
+      "main": [
+        [
+          {
+            "node": "Parse Gemini JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Gemini JSON": {
+      "main": [
+        [
+          {
+            "node": "Has Image?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Image?": {
+      "main": [
+        [
+          {
+            "node": "Download Image",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Set No Media",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Image": {
+      "main": [
+        [
+          {
+            "node": "Upload Media to WP",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload Media to WP": {
+      "main": [
+        [
+          {
+            "node": "Merge Media ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Media ID": {
+      "main": [
+        [
+          {
+            "node": "Publish to WordPress (Draft)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set No Media": {
+      "main": [
+        [
+          {
+            "node": "Publish to WordPress (Draft)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Publish to WordPress (Draft)": {
+      "main": [
+        [
+          {
+            "node": "Log Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Log Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Remove Duplicates": {
+      "main": [
+        [
+          {
+            "node": "Gemini API",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all"
+  },
+  "id": "urban-design-auto-1",
+  "tags": []
+}
